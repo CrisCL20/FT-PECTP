@@ -1,0 +1,50 @@
+reset ;
+model modelo.mod;
+data ;
+
+option reset_initial_guesses 1;
+option solver "./gurobi";
+#option gurobi_options "threads = 3";
+# option solver_msg 0 ;
+# option DisplayInterval 1 ;
+# option gurobi_options 'outlev 1 logfreq 1 timing 1' ;
+# option presolve 10 ;
+# option show_stats 1 ;
+#option gurobi_options 'timelim = 3600' ;
+option gurobi_options 'threads=4';
+#option gurobi_options 'threads=4 mipgap=0.05 nonconvex=2 iisfind=1';
+#option gentimes 1 ;
+
+param Ttotal default 0 ;
+
+param TCPU1 default 0 ;
+
+let Ttotal := time() ;
+solve ;
+let TCPU1 := time() - Ttotal ;
+
+param nmatric {ALL_ACT} default 0;
+let {a in ALL_ACT} nmatric[a] := sum {s in S: (s,a) in STUDENT_ACT} alpha[s,a];
+# param nmatric {a in ALL_ACT} := sum {s in S: (s,a) in STUDENT_ACT} alpha[s,a];
+param demand {c in C} := card(setof {s in S: c in Cs[s]} (s));
+param sectioned {C} default 0;
+let {c in C} sectioned[c] := sum {s in S: c in Cs[s]} sum {conf in CONFIG[c]} x[s,c,conf];
+
+
+printf "id_course;id_config;id_subpart;id_activity;nm_students\n" > (SECTION_FILEPATH);
+printf "id_course;demand;pending\n" > (PENDING_FILEPATH);
+printf "id_student;id_activity\n" > (DETAIL_FILEPATH);
+
+for {c in C} {
+    for {conf in CONFIG[c], p in PART[c,conf], a in A[c,conf,p]: nmatric[a] > 0} {
+        printf "%d;%d;%d;%d;%d\n", c,conf,p,a,nmatric[a] > (SECTION_FILEPATH);
+    }
+}
+
+for {c in C: demand[c] - sectioned[c] > 0} {
+    printf "%d;%d;%d\n", c, demand[c], demand[c] - sectioned[c] > (PENDING_FILEPATH);
+}
+
+for { (s,a) in STUDENT_ACT: alpha[s,a] > 0.5} {
+    printf "%d;%d\n", s,a > (DETAIL_FILEPATH);
+}

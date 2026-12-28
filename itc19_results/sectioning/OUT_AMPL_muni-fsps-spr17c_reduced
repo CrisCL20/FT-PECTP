@@ -1,0 +1,5 @@
+Gurobi 13.0.0:   tech:threads = 4
+Gurobi 13.0.0: optimal solution; objective 9416620
+4224 simplex iterations
+1 branching node
+absmipgap=1.5, relmipgap=1.59293e-07

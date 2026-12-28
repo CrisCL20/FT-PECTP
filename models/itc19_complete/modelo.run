@@ -1,0 +1,135 @@
+reset ;
+model modelo.mod ;
+data ;
+
+option reset_initial_guesses 1;
+option solver "./gurobi" ;
+# return_mipgap=3: sufijos .relmipgap y .absmipgap; bestbound=1: sufijo .bestbound
+option gurobi_options 'threads=4 timelim=3600 return_mipgap=3 bestbound=1 outlev=1' ;
+
+# se declaran antes del solve: si el solver no los devuelve (p.ej. presolve resuelve todo) quedan en 0
+suffix bestbound OUT ;
+suffix relmipgap OUT ;
+suffix absmipgap OUT ;
+
+param Ttotal default 0 ;
+param TCPU   default 0 ;
+
+let Ttotal := time() ;
+solve ;
+let TCPU := time() - Ttotal ;
+
+display solve_result, solve_result_num, TCPU, _solve_elapsed_time ;
+
+###############################################################################
+### --- Solución elegida (se recalcula desde xT, xR, xSEC para no depender
+### --- de las variables auxiliares, que solo tienen cotas inferiores)
+###############################################################################
+
+# 1 si toda actividad tiene un timeset y un salón asignados (hay solución que reportar)
+param HAS_SOL binary default 0 ;
+let HAS_SOL := if card({a in AF: sum {t in T[a]} xT[a,t] > 0.5
+                                 and sum {r in R[a]} xR[a,r] > 0.5}) = card(AF) then 1 else 0 ;
+
+param tA {AF} default 0 ; # timeset asignado
+param rA {AF} default 0 ; # salón asignado
+param nmatric {AF} default 0 ; # estudiantes en la actividad
+let {a in AF} tA[a] := sum {t in T[a]} t * round(xT[a,t]) ;
+let {a in AF} rA[a] := sum {r in R[a]} r * round(xR[a,r]) ;
+let {a in AF} nmatric[a] := sum {s in S: (s,a) in STUDENT_ACT} round(xSEC[s,a]) ;
+
+# conflicto de estudiante ITC (mismo criterio que SameAttendees): comparten día y semana
+# y no se alcanza a ir de una a otra (incluye el traslape, con viaje 0)
+param CONFLICT {(a,b) in ST_PAIRS} binary default 0 ;
+let {(a,b) in ST_PAIRS: HAS_SOL = 1} CONFLICT[a,b] :=
+    if  SharesDay[tA[a], tA[b]] = 1 and SharesWeek[tA[a], tA[b]] = 1
+    and END[tA[a]] + TRAVEL[rA[a], rA[b]] > START[tA[b]]
+    and END[tA[b]] + TRAVEL[rA[b], rA[a]] > START[tA[a]]
+    then 1 else 0 ;
+
+### --- Valor de cada criterio (sin ponderar)
+param TIME_PEN default 0 ;
+param ROOM_PEN default 0 ;
+param DIST_PEN default 0 ;
+param STU_CONF default 0 ;
+param CS_SUM   default 0 ; # conteo según las variables cs, para contrastar con STU_CONF
+let TIME_PEN := sum {a in AF, t in T[a]} P_TimeSet[a,t] * round(xT[a,t]) ;
+let ROOM_PEN := sum {a in A_P, r in R[a]} P_Rooms[a,r] * round(xR[a,r]) ;
+let DIST_PEN := sum {d in SOFT} P_Dist[d] * zd[d] ;
+let STU_CONF := sum {s in S, a in SA[s], b in SA[s]: a < b}
+                    round(xSEC[s,a]) * round(xSEC[s,b]) * CONFLICT[a,b] ;
+let CS_SUM   := sum {s in S, a in SA[s], b in SA[s]: a < b} cs[s,a,b] ;
+
+# tipo de cada distribución, para el reporte
+param DTYPE {d in DISTRIBUTIONS} symbolic :=
+         if d in SameStart      then "SameStart"
+    else if d in SameTime       then "SameTime"
+    else if d in DifferentTime  then "DifferentTime"
+    else if d in SameDays       then "SameDays"
+    else if d in DifferentDays  then "DifferentDays"
+    else if d in SameWeeks      then "SameWeeks"
+    else if d in DifferentWeeks then "DifferentWeeks"
+    else if d in Overlap        then "Overlap"
+    else if d in NotOverlap     then "NotOverlap"
+    else if d in SameRoom       then "SameRoom"
+    else if d in DifferentRoom  then "DifferentRoom"
+    else if d in SameAttendees  then "SameAttendees"
+    else if d in Precedence     then "Precedence"
+    else if d in WorkDay        then "WorkDay"
+    else if d in MinGap         then "MinGap"
+    else if d in MaxDays        then "MaxDays"
+    else if d in MaxDayLoad     then "MaxDayLoad"
+    else if d in MaxBreaks      then "MaxBreaks"
+    else if d in MaxBlock       then "MaxBlock"
+    else "Unknown" ;
+
+###############################################################################
+### --- Escritura de resultados
+###############################################################################
+
+### --- Resumen de la corrida (una fila)
+printf "solve_result;solve_result_num;has_solution;t_total;t_solver;nvars;ncons;" > (SUMMARY_FILEPATH) ;
+printf "objective;bestbound;relmipgap;" > (SUMMARY_FILEPATH) ;
+printf "time_pen;room_pen;dist_pen;student_conflicts;cs_sum;" > (SUMMARY_FILEPATH) ;
+printf "w_time;w_room;w_dist;w_student;" > (SUMMARY_FILEPATH) ;
+printf "n_students;n_activities;n_hard;n_soft;n_soft_violated\n" > (SUMMARY_FILEPATH) ;
+printf "%s;%d;%d;%.2f;%.2f;%d;%d;%.4f;%.4f;%.6f;%.4f;%.4f;%.4f;%d;%.4f;%d;%d;%d;%d;%d;%d;%d;%d;%d\n",
+    solve_result, solve_result_num, HAS_SOL, TCPU, _solve_elapsed_time, _nvars, _ncons,
+    FO, FO.bestbound, FO.relmipgap,
+    TIME_PEN, ROOM_PEN, DIST_PEN, STU_CONF, CS_SUM,
+    Wt, Wr, Wd, Ws,
+    card(S), card(AF), card(HARD), card(SOFT),
+    card({d in SOFT: zd[d] > 1e-6}) > (SUMMARY_FILEPATH) ;
+
+### --- Asignación: timeset y salón de cada actividad (días y semanas como bitstring ITC)
+printf "id_activity;id_timeset;id_room;days;start;length;weeks;nm_students\n" > (SOLUTION_FILEPATH) ;
+for {a in AF: HAS_SOL = 1} {
+    printf "%d;%d;%d;", a, tA[a], rA[a] > (SOLUTION_FILEPATH) ;
+    printf {i in 1..nrDays}  "%d", (if i in DAYS[tA[a]]  then 1 else 0) > (SOLUTION_FILEPATH) ;
+    printf ";%d;%d;", START[tA[a]], LEN[tA[a]] > (SOLUTION_FILEPATH) ;
+    printf {w in 1..nrWeeks} "%d", (if w in WEEKS[tA[a]] then 1 else 0) > (SOLUTION_FILEPATH) ;
+    printf ";%d\n", nmatric[a] > (SOLUTION_FILEPATH) ;
+}
+
+### --- Seccionamiento: actividades de cada estudiante
+printf "id_student;id_activity\n" > (ENROLLMENT_FILEPATH) ;
+for {(s,a) in STUDENT_ACT: xSEC[s,a] > 0.5} {
+    printf "%d;%d\n", s, a > (ENROLLMENT_FILEPATH) ;
+}
+
+### --- Conflictos de estudiantes: un par por fila
+printf "id_student;id_activity_a;id_activity_b\n" > (CONFLICT_FILEPATH) ;
+for {s in S, a in SA[s], b in SA[s]: a < b and HAS_SOL = 1
+     and xSEC[s,a] > 0.5 and xSEC[s,b] > 0.5 and CONFLICT[a,b] = 1} {
+    printf "%d;%d;%d\n", s, a, b > (CONFLICT_FILEPATH) ;
+}
+
+### --- Distribuciones blandas violadas (violación = zd; costo = P_Dist * zd)
+printf "id_distribution;type;penalty;violation;cost\n" > (DIST_FILEPATH) ;
+for {d in SOFT: zd[d] > 1e-6} {
+    printf "%d;%s;%d;%.4f;%.4f\n", d, DTYPE[d], P_Dist[d], zd[d], P_Dist[d] * zd[d] > (DIST_FILEPATH) ;
+}
+
+printf "\n\n" ;
+display TIME_PEN, ROOM_PEN, DIST_PEN, STU_CONF, CS_SUM ;
+display FO, FO.bestbound, FO.relmipgap ;

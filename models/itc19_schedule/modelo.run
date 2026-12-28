@@ -1,0 +1,96 @@
+reset ;
+model modelo.mod ;
+data ;
+
+option reset_initial_guesses 1;
+option solver "./gurobi" ;
+option gurobi_options 'threads=4 timelim=3600' ;
+
+param Ttotal default 0 ;
+
+param TCPU1{objetivos}   default 0 ;
+param MVF{objetivos}     default 0 ;
+param PVF{objetivos}     default 0 ;
+param f1{objetivos}      default 0 ;
+param f2{objetivos}      default 0 ;
+
+param TCPU2{ejecuciones} default 0 ;
+param FN1{ejecuciones}   default 0 ;
+param FN2{ejecuciones}   default 0 ;
+param F1{ejecuciones}    default 0 ;
+param F2{ejecuciones}    default 0 ;
+param BT1{ejecuciones}   default 0 ;
+param BT2{ejecuciones}   default 0 ;
+
+for {gg in objetivos}{
+  printf "  Objetivo ::::::: %s\n", gg ;
+  let g := gg ;
+  objective FO1 ;
+  let Ttotal := time() ;
+  solve ;
+  let TCPU1[gg] := time() - Ttotal ;
+
+  display FO1 ;
+
+  for {i in objetivos}{
+    if FO[i] < MV[i] then {
+      let MV[i] := FO[i] + 1E-7;
+    }
+    if FO[i] > PV[i] then {
+      let PV[i] := FO[i] + 1E-7;
+    }
+  }
+  for {i in objetivos}{
+    let MVF[i] := MV[i] ;
+    let PVF[i] := PV[i] ;
+    printf "MVF[%d] = %d\n", i, MVF[i];
+    printf "PVF[%d] = %d\n", i, PVF[i];
+  }
+
+  let f1[gg] := FO[1] ;
+  let f2[gg] := FO[2] ;
+
+  reset data xR, xT, zc, FO ;
+}
+
+for {i in objetivos}{
+  let PV[i]  := PV[i] * 2;
+  let PVF[i] := PV[i] ;
+
+  display PV[i], PVF[i];
+}
+
+printf "id_exec;id_activity;id_timeset;id_room\n" > (SCHEDULE_FILEPATH);
+
+for {gg in ejecuciones}{
+    printf "==> Ejecucion ::::::: %s\n", gg ;
+    for {i in objetivos}{
+    let betha[i] := sigma[gg,i] ;
+    }
+
+    objective FO2 ;
+    let Ttotal := time() ;
+    solve ;
+    let TCPU2[gg] := time() - Ttotal ;
+
+    display FO;
+    display FO1;
+
+
+    let FN1[gg] := (FO[1] - PV[1])/(MV[1] - PV[1]) ;
+    let FN2[gg] := (FO[2] - PV[2])/(MV[2] - PV[2]) ;
+    let F1[gg] := FO[1] ;
+    let F2[gg] := FO[2] ;
+    let BT1[gg] := sigma[gg,1] ;
+    let BT2[gg] := sigma[gg,2] ;
+
+    for {a in ALL_ACT, t in T[a], r in R[a] : xT[a,t] > 0.5 and xR[a,r] > 0.5}{
+        printf "%d;%d;%d;%d\n", gg, a, t, r > (SCHEDULE_FILEPATH);
+    }
+
+    reset data xT, xR, zc, FO ;
+}
+
+printf "\n\n" ;
+display MVF, PVF, TCPU1, f1, f2 ;
+display FN1, FN2, F1, F2, TCPU2;

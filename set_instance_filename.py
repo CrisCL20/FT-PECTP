@@ -8,7 +8,7 @@ def main(args):
     with open(runnerfile, "r") as file:
         for line in file:
             if re.match(r'^data\s+', line.strip()):
-                newline = f"data {instancefile}"
+                newline = f'data "{instancefile}"'
                 sys.stdout.write(newline+" ;\n")
                 continue
             
